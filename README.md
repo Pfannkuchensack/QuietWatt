@@ -2,6 +2,8 @@
 
 # QuietWatt
 
+![Tray icon and overlay](docs/screenshot.png)
+
 Shows the power draw of a **be quiet! Dark Power Pro 14 IO** (USB `373F:0024`) as a number in
 the Windows notification area and, optionally, as a small always-on-top overlay.
 

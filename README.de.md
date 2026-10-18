@@ -2,6 +2,8 @@
 
 # QuietWatt
 
+![Tray-Icon und Overlay](docs/screenshot.png)
+
 Zeigt die Leistung eines **be quiet! Dark Power Pro 14 IO** (USB `373F:0024`) als Zahl im
 Infobereich der Taskleiste und optional als kleines Always-on-Top-Overlay.
 
