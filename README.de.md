@@ -39,8 +39,8 @@ Das Netzteil erlaubt nur **eine aktive Session**. Das Programm entscheidet selbs
 
 | Lage | Verhalten |
 |---|---|
-| IO Center läuft | nur mitlesen, nichts senden |
-| IO Center läuft nicht / liefert nichts mehr | eigene Session (Keepalive alle 0,8 s) |
+| `IO_Center.exe` läuft | nur mitlesen, nichts senden, auch wenn IO Center keine Werte liefert |
+| IO Center läuft nicht und kein anderer Client sendet | eigene Session (Keepalive alle 0,8 s) |
 | IO Center startet, während die eigene Session läuft | Session sofort abgeben; IO Center wird nach ≤ 2 s aktiv |
 | Session lebt, aber keine Sensor-Updates (> 3 s) | Gerät und Session neu öffnen |
 

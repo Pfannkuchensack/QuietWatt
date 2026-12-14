@@ -16,12 +16,21 @@ var ErrNotFound = errors.New("psu: Netzteil nicht gefunden")
 
 // Device ist ein geöffnetes HID-Gerät. Windows liefert jeden Input-Report an
 // alle offenen Handles, daher kann parallel zu IO Center gelesen werden.
+//
+// Overlapped-Strukturen und Puffer liegen im Device (Heap), nicht auf dem
+// Stack: Der Kernel schreibt beim Abschluss einer asynchronen Operation an
+// deren Adresse, Go darf einen Goroutine-Stack aber jederzeit verschieben.
+// Read darf nur von einer Goroutine gleichzeitig aufgerufen werden.
 type Device struct {
 	h       windows.Handle
 	path    string
 	writeMu sync.Mutex
 	wev     windows.Handle
 	rev     windows.Handle
+	rov     windows.Overlapped
+	wov     windows.Overlapped
+	rbuf    [ReportSize + 1]byte
+	wbuf    [ReportSize + 1]byte
 	closeMu sync.Once
 }
 
@@ -69,23 +78,25 @@ func (d *Device) Path() string { return d.path }
 // Bei Zeitüberschreitung ist das Ergebnis nil ohne Fehler.
 func (d *Device) Read(timeout time.Duration) ([]byte, error) {
 	timeout = max(timeout, time.Millisecond)
-	buf := make([]byte, ReportSize+1)
-	ov := windows.Overlapped{HEvent: d.rev}
+	buf, ov := d.rbuf[:], &d.rov
+	*ov = windows.Overlapped{HEvent: d.rev}
 	var n uint32
-	err := windows.ReadFile(d.h, buf, &n, &ov)
+	err := windows.ReadFile(d.h, buf, &n, ov)
 	if err == windows.ERROR_IO_PENDING {
 		ev, werr := windows.WaitForSingleObject(d.rev, uint32(timeout.Milliseconds()))
 		if werr != nil {
+			windows.CancelIoEx(d.h, ov)
+			windows.GetOverlappedResult(d.h, ov, &n, true)
 			return nil, werr
 		}
 		if ev == uint32(windows.WAIT_TIMEOUT) {
-			windows.CancelIoEx(d.h, &ov)
+			windows.CancelIoEx(d.h, ov)
 			// Abbruch abwarten; ein inzwischen fertiger Report wird trotzdem geliefert.
-			if windows.GetOverlappedResult(d.h, &ov, &n, true) != nil {
+			if windows.GetOverlappedResult(d.h, ov, &n, true) != nil {
 				return nil, nil
 			}
 		} else {
-			err = windows.GetOverlappedResult(d.h, &ov, &n, true)
+			err = windows.GetOverlappedResult(d.h, ov, &n, true)
 		}
 	}
 	if err != nil {
@@ -94,7 +105,8 @@ func (d *Device) Read(timeout time.Duration) ([]byte, error) {
 	if n < ReportSize+1 {
 		return nil, fmt.Errorf("psu: kurzer Report (%d Byte)", n)
 	}
-	return buf[1 : ReportSize+1], nil
+	// Kopie, denn rbuf wird beim nächsten Read überschrieben.
+	return append([]byte(nil), buf[1:ReportSize+1]...), nil
 }
 
 // Write sendet einen 64-Byte-Report (Report-ID 0 wird vorangestellt).
@@ -104,22 +116,23 @@ func (d *Device) Write(report []byte) error {
 	}
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
-	buf := make([]byte, ReportSize+1)
+	buf, ov := d.wbuf[:], &d.wov
+	buf[0] = 0
 	copy(buf[1:], report)
-	ov := windows.Overlapped{HEvent: d.wev}
+	*ov = windows.Overlapped{HEvent: d.wev}
 	var n uint32
-	err := windows.WriteFile(d.h, buf, &n, &ov)
+	err := windows.WriteFile(d.h, buf, &n, ov)
 	if err == windows.ERROR_IO_PENDING {
 		ev, werr := windows.WaitForSingleObject(d.wev, 1000)
-		if werr != nil {
-			return werr
-		}
-		if ev == uint32(windows.WAIT_TIMEOUT) {
-			windows.CancelIoEx(d.h, &ov)
-			windows.GetOverlappedResult(d.h, &ov, &n, true)
+		if werr != nil || ev == uint32(windows.WAIT_TIMEOUT) {
+			windows.CancelIoEx(d.h, ov)
+			windows.GetOverlappedResult(d.h, ov, &n, true)
+			if werr != nil {
+				return werr
+			}
 			return errors.New("psu: schreiben: Zeitüberschreitung")
 		}
-		err = windows.GetOverlappedResult(d.h, &ov, &n, true)
+		err = windows.GetOverlappedResult(d.h, ov, &n, true)
 	}
 	if err != nil {
 		return fmt.Errorf("psu: schreiben: %w", err)

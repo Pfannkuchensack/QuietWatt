@@ -40,8 +40,8 @@ The PSU allows only **one active session**. The program decides on its own:
 
 | Situation | Behavior |
 |---|---|
-| IO Center is running | listen only, send nothing |
-| IO Center is not running / no longer delivers data | own session (keepalive every 0.8 s) |
+| `IO_Center.exe` is running | listen only, send nothing, even while IO Center delivers no values |
+| IO Center is not running and no other client is sending | own session (keepalive every 0.8 s) |
 | IO Center starts while the own session is active | give up the session immediately; IO Center becomes active within ≤ 2 s |
 | Session alive, but no sensor updates (> 3 s) | reopen device and session |
 

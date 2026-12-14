@@ -96,7 +96,12 @@ const (
 	keepaliveInterval = 800 * time.Millisecond  // Session-Timeout des Geräts ist 2 s
 	requestTimeout    = 500 * time.Millisecond
 	stallTimeout      = 3 * time.Second
+	clientCheck       = 2 * time.Second // so oft im aktiven Modus nach IO Center sehen
 )
+
+// otherClientRunning meldet, ob ein anderer Client (IO Center) läuft. Solange
+// er läuft, wird keine eigene Session geöffnet. Variable für Tests.
+var otherClientRunning = ioCenterRunning
 
 func (m *Monitor) logf(format string, args ...any) {
 	if m.Log != nil {
@@ -213,7 +218,7 @@ func (m *Monitor) serve(ctx context.Context, dev *Device) error {
 				m.handle(*f, 0)
 			}
 		}
-		if m.foreign || m.updated.After(start) {
+		if m.foreign || m.updated.After(start) || otherClientRunning() {
 			if err := m.passive(ctx, dev); err != nil {
 				return err
 			}
@@ -236,6 +241,7 @@ func (m *Monitor) passive(ctx context.Context, dev *Device) error {
 	m.mode = ModePassive
 	m.emit(nil)
 	entered := time.Now()
+	waiting := false // IO Center läuft, liefert aber keine Daten
 	for ctx.Err() == nil {
 		f, err := m.read(dev, 500*time.Millisecond)
 		if err != nil {
@@ -248,9 +254,23 @@ func (m *Monitor) passive(ctx context.Context, dev *Device) error {
 		if last.Before(entered) {
 			last = entered
 		}
-		if time.Since(last) > passiveSilence {
+		if time.Since(last) <= passiveSilence {
+			if waiting {
+				m.logf("IO Center liefert wieder Daten")
+				waiting = false
+			}
+			continue
+		}
+		// Läuft IO Center noch, gehört die Session ihm: weiter mitlesen statt
+		// eine eigene Session zu öffnen, die seine stören würde.
+		if !otherClientRunning() {
 			m.logf("keine Daten mehr im passiven Modus")
 			return nil
+		}
+		if !waiting {
+			m.logf("keine Daten, IO Center läuft: lese weiter mit")
+			waiting = true
+			m.emit(errOtherClientSilent)
 		}
 	}
 	return nil
@@ -267,6 +287,8 @@ var (
 	errTimeout = errors.New("psu: keine Antwort")
 	errStalled = errors.New("psu: keine Sensor-Updates mehr, verbinde neu")
 	errYield   = errors.New("psu: anderer Client möchte die Session")
+
+	errOtherClientSilent = errors.New("IO Center läuft, liefert aber keine Werte")
 )
 
 // request sendet eine Anfrage und wartet auf die Antwort mit gleicher Sequenznummer.
@@ -354,12 +376,19 @@ func (m *Monitor) active(ctx context.Context, dev *Device) error {
 	m.updated = time.Now()
 	m.emit(nil)
 
-	lastKA := time.Now()
+	lastKA, lastCheck := time.Now(), time.Now()
 	for ctx.Err() == nil {
 		// Ein anderer Client (IO Center) will das Gerät: keine Keepalives mehr
 		// senden, dann läuft unsere Session nach 2 s ab und seine wird aktiv.
 		if m.foreign {
 			return errYield
+		}
+		if time.Since(lastCheck) >= clientCheck {
+			lastCheck = time.Now()
+			if otherClientRunning() {
+				m.logf("IO Center gestartet")
+				return errYield
+			}
 		}
 		// Watchdog: Das Gerät sendet sonst alle 0,5 s Updates. Bleiben sie aus,
 		// obwohl die Session lebt, wird komplett neu verbunden.
